@@ -1,0 +1,83 @@
+package com.email_writer;
+
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Service;
+import org.springframework.web.reactive.function.client.WebClient;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
+import java.util.Map;
+
+@Service
+public class EmailGeneratorService {
+    private final  WebClient webClient;
+    private final String apiKey;
+
+    public EmailGeneratorService(WebClient.Builder webClientBuilder,
+            @Value("${gemini.api.url}") String baseurl,
+           @Value("${gemini.api.key}") String geminiApiKey) {
+        this.apiKey = geminiApiKey;
+        this.webClient = webClientBuilder.baseUrl(baseurl).build();
+    }
+
+    public String generateEmailReply(EmailRequest emailRequest) {
+
+        // build prompt
+        String prompt = buildPrompt(emailRequest);
+        //prepare row JSON model
+        Map<String, Object> requestBody = Map.of(
+                "model", "models/gemini-3.5-flash-lite",
+                "input", prompt
+        );
+        //send request
+        String response = webClient.post()
+                .uri(uriBuilder -> uriBuilder
+                        .path("/v1beta/interactions").build())
+                .header("x-goog-api-key",apiKey)
+                .header("Content-Type","application/json")
+                .bodyValue(requestBody)
+                .retrieve()
+                .bodyToMono(String.class)
+                .block();
+        //extract response
+        return extractResponseContent(response);
+
+    }
+
+    private String extractResponseContent(String response) {
+        try {
+            ObjectMapper objectMapper = new ObjectMapper();
+            JsonNode root = objectMapper.readTree(response);
+
+            JsonNode steps = root.path("steps");
+
+            for (JsonNode step : steps) {
+                if (step.path("type").asText().equals("model_output")) {
+
+                    JsonNode content = step.path("content");
+
+                    for (JsonNode item : content) {
+                        if (item.path("type").asText().equals("text")) {
+                            return item.path("text").asText();
+                        }
+                    }
+                }
+            }
+
+        } catch (Exception e) {
+            throw new RuntimeException("Failed to extract Gemini response", e);
+        }
+
+        return "";
+    }
+
+    private String buildPrompt(EmailRequest emailRequest) {
+        StringBuilder prompt = new StringBuilder();
+        prompt.append("Genereate a professional reply to this email:");
+        if(emailRequest.getTone() != null && !emailRequest.getTone().isEmpty()){
+            prompt.append("Use a ").append(emailRequest.getTone()).append(" tone ");
+        }
+        prompt.append("Original Email: \n").append(emailRequest.getEmailContent());
+        return prompt.toString();
+    }
+}
